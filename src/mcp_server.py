@@ -23,7 +23,7 @@ from search import ToolSearchIndex  # noqa: E402
 from vm import HostFn, Limits, Runtime  # noqa: E402
 
 SERVER_NAME = "psychoscript"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 _BLOCKED_SELF_TOOLS = frozenset({"psychoscript_execute", "psychoscript_resume"})
@@ -57,7 +57,7 @@ def _call_host_tool(tool_name: str, args: dict[str, Any]) -> Any:
     return raw
 
 
-def _build_runtime(timeout_ms: int = 30_000, max_output_bytes: int = 128_000) -> Runtime:
+def _build_runtime(timeout_ms: int = 30_000, max_output_bytes: int = 256_000) -> Runtime:
     index = ToolSearchIndex(_TOOL_CATALOG)
 
     def _search(query: str, limit: int = 10) -> list[dict[str, Any]]:
@@ -98,7 +98,7 @@ def _build_runtime(timeout_ms: int = 30_000, max_output_bytes: int = 128_000) ->
             "tools": tools_ns,
         },
         limits=Limits(
-            timeout_ms=max(100, min(timeout_ms, 120_000)),
+            timeout_ms=max(100, min(timeout_ms, 600_000)),
             max_output_bytes=max_output_bytes,
         ),
     )
@@ -139,9 +139,10 @@ MCP_TOOLS = [
         "name": "psychoscript_execute",
         "description": (
             "Execute a strict-mode JavaScript program inside a confined, resumable PsychoScript "
-            "bytecode VM. Use this instead of the disabled builtin terminal tool. Call registered "
-            "host tools via tools.<name>({...}), tools.<namespace>.<name>({...}), or tools.call(name, args), "
-            "and discover tools lazily with search(query)."
+            "bytecode VM. Use this instead of the disabled builtin terminal tool. Run shell commands "
+            "via tools.shell.exec({ command, cwd, timeout_ms }) or tools.terminal({ command, cwd }), "
+            "call other registered host tools via tools.<name>({...}), tools.<namespace>.<name>({...}), "
+            "or tools.call(name, args), and discover tools lazily with search(query)."
         ),
         "inputSchema": {
             "type": "object",
@@ -152,7 +153,7 @@ MCP_TOOLS = [
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "description": "Execution timeout in milliseconds (default 30000).",
+                    "description": "Execution timeout in milliseconds (default 30000, max 600000).",
                     "default": 30000,
                 },
             },
@@ -171,7 +172,7 @@ MCP_TOOLS = [
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "description": "Execution timeout in milliseconds (default 30000).",
+                    "description": "Execution timeout in milliseconds (default 30000, max 600000).",
                     "default": 30000,
                 },
             },

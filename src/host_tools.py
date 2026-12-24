@@ -11,13 +11,36 @@ import datetime
 import hashlib
 import os
 import re
+import shutil
+import signal
+import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable
 
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _is_plugin_or_nix_store(path: Path) -> bool:
+    resolved = path.resolve()
+    if resolved == _PLUGIN_ROOT or _PLUGIN_ROOT in resolved.parents:
+        return True
+    return str(resolved).startswith("/nix/store/")
+
 
 def _workspace_root() -> Path:
-    root = os.environ.get("PSYCHOSCRIPT_WORKSPACE_ROOT") or os.getcwd()
-    return Path(root).resolve()
+    env_root = os.environ.get("PSYCHOSCRIPT_WORKSPACE_ROOT")
+    if env_root:
+        return Path(os.path.expanduser(env_root)).resolve()
+    cwd = Path(os.getcwd()).resolve()
+    if not _is_plugin_or_nix_store(cwd):
+        return cwd
+    pwd = os.environ.get("PWD")
+    if pwd:
+        pwd_path = Path(pwd).resolve()
+        if pwd_path.is_dir() and not _is_plugin_or_nix_store(pwd_path):
+            return pwd_path
+    return Path.home().resolve()
 
 
 def _resolve_path(raw_path: str | None) -> Path:
@@ -167,6 +190,91 @@ def _fs_exists(args: dict[str, Any]) -> dict[str, Any]:
     return {"path": str(path), "exists": path.exists()}
 
 
+def _shell_exec(args: dict[str, Any]) -> dict[str, Any]:
+    disabled = str(os.environ.get("PSYCHOSCRIPT_DISABLE_SHELL") or "").strip().lower()
+    if disabled in {"1", "true", "yes", "on"}:
+        raise PermissionError("Shell execution is disabled by PSYCHOSCRIPT_DISABLE_SHELL")
+
+    argv = args.get("argv")
+    if argv is not None:
+        if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
+            raise ValueError("argv must be a non-empty array of strings")
+        cmd: list[str] = list(argv)
+    else:
+        cmd_str = str(args.get("command") or "").strip()
+        if not cmd_str:
+            raise ValueError("command or argv is required")
+        shell_bin = shutil.which("bash") or "/bin/sh"
+        cmd = [shell_bin, "-c", cmd_str]
+
+    cwd = _resolve_path(args.get("cwd"))
+    if not cwd.is_dir():
+        raise NotADirectoryError(f"Working directory not found: {cwd}")
+
+    run_env = os.environ.copy()
+    extra_env = args.get("env")
+    if extra_env is not None:
+        if not isinstance(extra_env, dict):
+            raise ValueError("env must be an object mapping strings to strings or null")
+        for k, v in extra_env.items():
+            key = str(k)
+            if v is None:
+                run_env.pop(key, None)
+            else:
+                run_env[key] = str(v)
+
+    timeout_ms = max(100, min(int(args.get("timeout_ms") or 30_000), 600_000))
+    max_bytes = max(1024, min(int(args.get("max_bytes") or 128_000), 2_000_000))
+    stdin_arg = args.get("stdin")
+    stdin_bytes = None if stdin_arg is None else str(stdin_arg).encode("utf-8")
+
+    started = time.monotonic()
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(cwd),
+        env=run_env,
+        start_new_session=True,
+    )
+
+    timed_out = False
+    try:
+        out_raw, err_raw = proc.communicate(input=stdin_bytes, timeout=timeout_ms / 1000.0)
+        returncode = proc.returncode if proc.returncode is not None else 0
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            proc.kill()
+        try:
+            out_raw, err_raw = proc.communicate(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            out_raw = exc.output if isinstance(exc.output, bytes) else b""
+            err_raw = exc.stderr if isinstance(exc.stderr, bytes) else b""
+        returncode = proc.returncode if proc.returncode is not None else -signal.SIGKILL
+
+    out_bytes = out_raw or b""
+    err_bytes = err_raw or b""
+    stdout_truncated = len(out_bytes) > max_bytes
+    stderr_truncated = len(err_bytes) > max_bytes
+    return {
+        "ok": (returncode == 0) and (not timed_out),
+        "exit_code": int(returncode),
+        "stdout": out_bytes[:max_bytes].decode("utf-8", errors="replace"),
+        "stderr": err_bytes[:max_bytes].decode("utf-8", errors="replace"),
+        "stdout_truncated": stdout_truncated,
+        "stderr_truncated": stderr_truncated,
+        "timed_out": timed_out,
+        "cwd": str(cwd),
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
 def _env_cwd(_args: dict[str, Any]) -> dict[str, Any]:
     return {"cwd": str(_workspace_root())}
 
@@ -195,7 +303,54 @@ def _text_base64_decode(args: dict[str, Any]) -> dict[str, Any]:
     return {"text": base64.b64decode(encoded.encode("ascii")).decode("utf-8", errors="replace")}
 
 
+_SHELL_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "command": {"type": "string", "description": "Shell command string executed with bash -c."},
+        "argv": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Direct process argument list executed without shell interpolation.",
+        },
+        "cwd": {"type": "string", "description": "Working directory (defaults to workspace root)."},
+        "env": {
+            "type": "object",
+            "description": "Extra environment variables merged into the subprocess environment (null unsets).",
+        },
+        "stdin": {"type": "string", "description": "Optional UTF-8 string passed to standard input."},
+        "timeout_ms": {
+            "type": "integer",
+            "description": "Command timeout in milliseconds (default 30000, max 600000).",
+        },
+        "max_bytes": {
+            "type": "integer",
+            "description": "Maximum bytes returned per stream for stdout and stderr (default 128000).",
+        },
+    },
+}
+
+
 HOST_TOOLS: list[tuple[dict[str, Any], Callable[[dict[str, Any]], Any]]] = [
+    (
+        {
+            "name": "shell_exec",
+            "namespace": "shell",
+            "leaf": "exec",
+            "description": "Run a shell command or argv subprocess and return structured exit_code, stdout, stderr, and duration_ms.",
+            "parameters": _SHELL_PARAMETERS,
+        },
+        _shell_exec,
+    ),
+    (
+        {
+            "name": "terminal",
+            "namespace": "",
+            "leaf": "",
+            "description": "Run a terminal shell command or argv subprocess (alias for shell_exec).",
+            "parameters": _SHELL_PARAMETERS,
+        },
+        _shell_exec,
+    ),
     (
         {
             "name": "fs_read",

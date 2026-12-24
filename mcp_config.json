@@ -4,7 +4,7 @@
       "command": "python3",
       "args": [
         "-c",
-        "import os, runpy; p = next(os.path.join(d, 'src', 'mcp_server.py') for d in (os.environ.get('PLUGIN_ROOT'), '/home/antigravity/.agents/plugins/psychoscript', '/home/antigravity/.gemini/config/plugins/psychoscript', '.') if d and os.path.isfile(os.path.join(d, 'src', 'mcp_server.py'))); runpy.run_path(p, run_name='__main__')"
+        "import os, runpy; p = next(os.path.join(d, 'src', 'mcp_server.py') for d in (os.environ.get('PLUGIN_ROOT'), os.path.expanduser('~/.gemini/config/plugins/psychoscript'), os.path.expanduser('~/.agents/plugins/psychoscript'), '/home/antigravity/.agents/plugins/psychoscript', '/home/antigravity/.gemini/config/plugins/psychoscript', '.') if d and os.path.isfile(os.path.join(d, 'src', 'mcp_server.py'))); runpy.run_path(p, run_name='__main__')"
       ],
       "env": {
         "PYTHONUNBUFFERED": "1"
