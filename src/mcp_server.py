@@ -110,7 +110,10 @@ def handle_execute(args: dict[str, Any]) -> str:
         return json.dumps({"ok": False, "error": {"kind": "ValueError", "message": "code is required"}})
     timeout_ms = int(args.get("timeout_ms") or 30_000)
     runtime = _build_runtime(timeout_ms=timeout_ms)
-    result = runtime.execute(code)
+    try:
+        result = runtime.execute(code)
+    except Exception as exc:
+        result = {"ok": False, "error": {"kind": type(exc).__name__, "message": str(exc)}}
     return json.dumps(result)
 
 
