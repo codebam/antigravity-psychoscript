@@ -1,0 +1,3 @@
+{
+  "install": "mkdir -p /home/antigravity/.agents/plugins /home/antigravity/.gemini/config/plugins && rm -rf /home/antigravity/.agents/plugins/psychoscript /home/antigravity/.gemini/config/plugins/psychoscript && ln -sfn \"$PWD\" /home/antigravity/.agents/plugins/psychoscript && ln -sfn \"$PWD\" /home/antigravity/.gemini/config/plugins/psychoscript && chmod +x hooks/block_terminal.sh src/mcp_server.py"
+}
